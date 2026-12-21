@@ -6,7 +6,7 @@ import { createEmptyInput, normalizeRoomCode } from './shared/protocol.js';
 import { GameSimulation } from './engine/simulation.js';
 import { AiPilot } from './engine/aiPilot.js';
 import { GameRenderer } from './renderer/gameRenderer.js';
-import { PeerManager, getRoomCodeFromUrl } from './network/peerManager.js';
+import { PeerManager, getRoomCodeFromUrl } from './network/peerManager.js?v=22';
 import { verifyAccessCode, isGateUnlocked, markGateUnlocked, getGateLockoutRemainingMs } from './network/accessGate.js';
 import { SoundEngine } from './audio/soundEngine.js';
 import { UIManager } from './ui/uiManager.js';
@@ -280,11 +280,11 @@ class AetherVanguardApp {
     });
 
     try {
-      const { roomCode, inviteUrl } = await peer.createRoom();
+      const { roomCode, inviteUrl, status } = await peer.createRoom();
       this.ui.showHostWaiting({
         roomCode,
         inviteUrl,
-        status: `Awaiting challenger on channel ${roomCode}...`,
+        status: status || `Awaiting challenger on channel ${roomCode}...`,
       });
     } catch (err) {
       this.ui.resetHostPanel();

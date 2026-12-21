@@ -2,10 +2,10 @@
 // Provides NAT-proof, firewall-safe 1v1 multiplayer fallback when WebRTC P2P is blocked
 // by symmetric NAT, cellular CGNAT, or strict Wi-Fi firewalls.
 
-const DEFAULT_BROKERS = [
+export const DEFAULT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
-  'wss://test.mosquitto.org:8081/mqtt',
+  'wss://mqtt-dashboard.com:8884/mqtt',
 ];
 
 const TOPIC_PREFIX = 'aether-vanguard/v2/r/';

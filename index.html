@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#090d1a" />
   <meta name="referrer" content="no-referrer" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://*.peerjs.com wss://*.peerjs.com wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://*.peerjs.com wss://*.peerjs.com wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://mqtt-dashboard.com:8884; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>AETHER VANGUARD — 1V1 Aerial Dogfight</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=22" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" crossorigin="anonymous" defer></script>
 </head>
 <body>
@@ -355,7 +355,7 @@
         <header class="lobby-header">
           <div class="lobby-brand">
             <h1 class="brand-title lobby-title">AETHER VANGUARD</h1>
-            <p class="brand-subtitle">1V1 AERIAL DOGFIGHT // STRATOSPHERIC COMBAT HANGAR</p>
+            <p class="brand-subtitle">1V1 AERIAL DOGFIGHT // STRATOSPHERIC COMBAT HANGAR · v2.2 DUAL-RELAY</p>
           </div>
           <div class="lobby-header-actions">
             <label class="aim-toggle" for="toggle-mouse-aim" title="Aim ship nose toward mouse cursor in Online &amp; Solo modes">
@@ -613,6 +613,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
-  <script type="module" src="./src/main.js"></script>
+  <script type="module" src="./src/main.js?v=22"></script>
 </body>
 </html>

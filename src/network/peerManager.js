@@ -9,7 +9,7 @@ import {
   normalizeRoomCode,
   roomCodeToPeerId,
 } from '../shared/protocol.js';
-import { MqttWssRelay } from './wssRelay.js';
+import { MqttWssRelay, DEFAULT_BROKERS } from './wssRelay.js?v=22';
 
 const PEER_CONFIG = {
   debug: 0,
@@ -36,10 +36,10 @@ const PEER_CONFIG = {
 };
 
 const MAX_CREATE_RETRIES = 5;
-const CREATE_TIMEOUT_MS = 10000;
-const WEBRTC_FAST_FALLBACK_MS = 4500; // Switch to Cloud Relay if WebRTC NAT traversal stalls >4.5s
-const RELAY_HANDSHAKE_TIMEOUT_MS = 10000;
-const RELAY_HELLO_INTERVAL_MS = 650;
+const CREATE_TIMEOUT_MS = 8000;
+const WEBRTC_FAST_FALLBACK_MS = 2800; // Switch to Cloud Relay quickly if WebRTC NAT traversal stalls >2.8s
+const RELAY_HANDSHAKE_TIMEOUT_MS = 9000;
+const RELAY_HELLO_INTERVAL_MS = 550;
 const PING_INTERVAL_MS = 2000;
 const CONNECTION_STALE_MS = 12000;
 const INPUT_MIN_INTERVAL_MS = 1000 / 60; // Up to 60Hz on WebRTC
@@ -183,6 +183,7 @@ export class PeerManager {
     this.peer = null;
     this.conn = null;
     this.relay = null;
+    this.standbyRelays = [];
     this.transport = null; // 'webrtc' | 'relay' | null
     this.role = null; // 'host' | 'guest' | null
     this.roomCode = null;
@@ -280,9 +281,13 @@ export class PeerManager {
   }
 
   _closeRelayOnly(sendBye = false) {
-    const relay = this.relay;
+    const allRelays = [this.relay, ...this.standbyRelays].filter(Boolean);
     this.relay = null;
-    if (relay) {
+    this.standbyRelays = [];
+    const seen = new Set();
+    for (const relay of allRelays) {
+      if (seen.has(relay)) continue;
+      seen.add(relay);
       if (sendBye && relay.open) {
         try {
           relay.send({ t: MSG_BYE });
@@ -381,15 +386,17 @@ export class PeerManager {
     }
 
     const modeTag = peerRes.ok && relayRes.ok
-      ? 'P2P + Cloud Relay ready'
+      ? 'P2P + Cloud Relay active'
       : relayRes.ok
-        ? 'Cloud Relay ready'
-        : 'P2P ready';
+        ? 'Cloud Relay active'
+        : 'P2P active';
 
-    this._emitStatus(`Room ${this.roomCode} (${modeTag}) — waiting for opponent...`, 'waiting');
+    const readyStatus = `Awaiting challenger on channel ${this.roomCode} (${modeTag})...`;
+    this._emitStatus(readyStatus, 'waiting');
     return {
       roomCode: this.roomCode,
       inviteUrl: this.inviteUrl,
+      status: readyStatus,
     };
   }
 
@@ -419,39 +426,60 @@ export class PeerManager {
   }
 
   async _startHostRelay(code, sessionId) {
-    try {
-      const relay = new MqttWssRelay({
-        roomCode: code,
-        role: 'host',
-        onMessage: (packet) => {
-          if (sessionId !== this._sessionId) return;
-          this._handleHostRelayMessage(packet, sessionId);
-        },
-        onClose: (reason) => {
-          if (sessionId !== this._sessionId) return;
-          if (this.connected && this.transport === 'relay') {
-            this._handleDisconnect(reason || 'Cloud relay disconnected.');
-          }
-        },
-      });
-      await relay.connect();
-      if (sessionId !== this._sessionId) {
-        relay.close();
-        return { ok: false };
+    // Connect to the top 2 public WSS brokers in parallel so host & guest always meet
+    // even if one player's ISP/firewall blocks a specific broker!
+    const hostBrokers = DEFAULT_BROKERS.slice(0, 2);
+    const attempts = hostBrokers.map(async (brokerUrl) => {
+      try {
+        const relay = new MqttWssRelay({
+          roomCode: code,
+          role: 'host',
+          brokers: [brokerUrl],
+          onMessage: (packet) => {
+            if (sessionId !== this._sessionId) return;
+            this._handleHostRelayMessage(packet, sessionId, relay);
+          },
+          onClose: (reason) => {
+            if (sessionId !== this._sessionId) return;
+            if (this.connected && this.transport === 'relay' && this.relay === relay) {
+              this._handleDisconnect(reason || 'Cloud relay disconnected.');
+            }
+          },
+        });
+        await relay.connect();
+        if (sessionId !== this._sessionId) {
+          relay.close();
+          return null;
+        }
+        return relay;
+      } catch {
+        return null;
       }
-      this.relay = relay;
-      return { ok: true };
-    } catch {
+    });
+
+    const connectedRelays = (await Promise.all(attempts)).filter(Boolean);
+    if (sessionId !== this._sessionId) {
+      for (const r of connectedRelays) r.close();
       return { ok: false };
     }
+    this.standbyRelays = connectedRelays;
+    this.relay = connectedRelays[0] || null;
+    return { ok: connectedRelays.length > 0 };
   }
 
-  _handleHostRelayMessage(packet, sessionId) {
+  _handleHostRelayMessage(packet, sessionId, sourceRelay) {
     if (!packet || typeof packet !== 'object') return;
     const type = packet.t || packet.type;
 
     // Guest initiated connection via Cloud Relay!
     if (!this.connected && type === MSG_TYPES.HELLO) {
+      this.relay = sourceRelay || this.relay;
+      // Close any other unused standby relays
+      for (const r of this.standbyRelays) {
+        if (r && r !== this.relay) r.close();
+      }
+      this.standbyRelays = [];
+
       this.transport = 'relay';
       this.snapshotIntervalMs = this.relaySnapshotIntervalMs;
       this.connected = true;
@@ -461,7 +489,7 @@ export class PeerManager {
       // Close unused WebRTC listener cleanly now that Relay won
       this._closeWebRtcOnly();
 
-      // Reply WELCOME immediately (twice briefly to be resilient against startup race)
+      // Reply WELCOME immediately
       this._sendRaw({ t: MSG_TYPES.WELCOME, v: 2, roomCode: this.roomCode, transport: 'relay' });
       this._startPingLoop(sessionId);
       this._emitStatus('Connected via Cloud Relay!', 'connected');
@@ -477,7 +505,7 @@ export class PeerManager {
       return;
     }
 
-    if (this.connected && this.transport === 'relay') {
+    if (this.connected && this.transport === 'relay' && (!sourceRelay || sourceRelay === this.relay)) {
       this._lastMessageAt = nowMs();
       this._handleIncoming(packet);
     }
