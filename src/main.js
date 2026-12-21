@@ -7,7 +7,7 @@ import { GameSimulation } from './engine/simulation.js';
 import { AiPilot } from './engine/aiPilot.js';
 import { GameRenderer } from './renderer/gameRenderer.js';
 import { PeerManager, getRoomCodeFromUrl } from './network/peerManager.js';
-import { verifyAccessCode, isGateUnlocked, markGateUnlocked } from './network/accessGate.js';
+import { verifyAccessCode, isGateUnlocked, markGateUnlocked, getGateLockoutRemainingMs } from './network/accessGate.js';
 import { SoundEngine } from './audio/soundEngine.js';
 import { UIManager } from './ui/uiManager.js';
 
@@ -135,6 +135,12 @@ class AetherVanguardApp {
   async handleGateSubmit(rawCode) {
     this.sound.unlock();
     this.ui.clearGateError();
+    const waitMs = getGateLockoutRemainingMs();
+    if (waitMs > 0) {
+      this.sound.playError();
+      this.ui.showGateError(`TOO MANY ATTEMPTS — WAIT ${Math.ceil(waitMs / 1000)}S`);
+      return;
+    }
     const ok = await verifyAccessCode(rawCode);
     if (ok) {
       markGateUnlocked();
@@ -144,7 +150,12 @@ class AetherVanguardApp {
       this.ui.showToast('CLEARANCE GRANTED — WELCOME TO AETHER VANGUARD');
     } else {
       this.sound.playError();
-      this.ui.showGateError('INVALID CLEARANCE CODE — ACCESS DENIED');
+      const lockoutMs = getGateLockoutRemainingMs();
+      this.ui.showGateError(
+        lockoutMs > 0
+          ? `ACCESS DENIED — RETRY IN ${Math.ceil(lockoutMs / 1000)}S`
+          : 'INVALID CLEARANCE CODE — ACCESS DENIED'
+      );
     }
   }
 
@@ -182,12 +193,23 @@ class AetherVanguardApp {
           }
         },
         onInput: (inputObj) => {
-          // Host receives Guest (P2) input stream
-          if (this.mode === 'online' && this.localPlayerId === 0) {
-            this.remoteInput = {
-              ...createEmptyInput(),
-              ...inputObj,
-            };
+          // Host receives Guest (P2) input stream — strictly sanitize remote fields
+          if (this.mode === 'online' && this.localPlayerId === 0 && inputObj && typeof inputObj === 'object') {
+            const clean = createEmptyInput();
+            clean.thrust = Boolean(inputObj.thrust);
+            clean.brake = Boolean(inputObj.brake);
+            clean.left = Boolean(inputObj.left);
+            clean.right = Boolean(inputObj.right);
+            clean.fire = Boolean(inputObj.fire);
+            clean.emp = Boolean(inputObj.emp);
+            clean.shield = Boolean(inputObj.shield);
+            clean.sonic = Boolean(inputObj.sonic);
+            clean.dash = Boolean(inputObj.dash);
+            clean.aimAngle = typeof inputObj.aimAngle === 'number' && Number.isFinite(inputObj.aimAngle)
+              ? inputObj.aimAngle
+              : null;
+            clean.seq = typeof inputObj.seq === 'number' && Number.isFinite(inputObj.seq) ? inputObj.seq : 0;
+            this.remoteInput = clean;
           }
         },
         onSnapshot: (snap) => {
@@ -246,6 +268,7 @@ class AetherVanguardApp {
   }
 
   async handleCreateRoom() {
+    if (!isGateUnlocked()) return;
     this.sound.unlock();
     this.sound.playUiClick();
     this.ui.setJoinStatus('');
@@ -280,6 +303,7 @@ class AetherVanguardApp {
   }
 
   async handleJoinRoom(rawCode) {
+    if (!isGateUnlocked()) return;
     this.sound.unlock();
     this.sound.playUiClick();
     const code = normalizeRoomCode(rawCode);
@@ -306,6 +330,7 @@ class AetherVanguardApp {
   // MATCH LIFECYCLE
   // =========================================================================
   startOfflineMatch(mode) {
+    if (!isGateUnlocked()) return;
     this.sound.unlock();
     this.sound.playUnlock();
 

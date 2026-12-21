@@ -868,7 +868,18 @@ export class UIManager {
     }
 
     if (this.el.victoryScore) {
-      this.el.victoryScore.innerHTML = `<span class="score-p1">${scores[0]}</span><span class="score-sep">—</span><span class="score-p2">${scores[1]}</span>`;
+      const s0 = Number.isFinite(Number(scores[0])) ? Number(scores[0]) : 0;
+      const s1 = Number.isFinite(Number(scores[1])) ? Number(scores[1]) : 0;
+      const p1Span = document.createElement('span');
+      p1Span.className = 'score-p1';
+      p1Span.textContent = String(s0);
+      const sepSpan = document.createElement('span');
+      sepSpan.className = 'score-sep';
+      sepSpan.textContent = '—';
+      const p2Span = document.createElement('span');
+      p2Span.className = 'score-p2';
+      p2Span.textContent = String(s1);
+      this.el.victoryScore.replaceChildren(p1Span, sepSpan, p2Span);
     }
 
     if (this.el.statP1Hits) this.el.statP1Hits.textContent = String(st0.hits ?? 0);

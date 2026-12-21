@@ -195,16 +195,41 @@ function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
+// Progressive rate-limiting for failed access gate attempts
+let failedAttempts = 0;
+let lockoutUntilMs = 0;
+
+/**
+ * Returns remaining lockout milliseconds after repeated invalid passcode guesses.
+ */
+export function getGateLockoutRemainingMs() {
+  return Math.max(0, lockoutUntilMs - Date.now());
+}
+
 /**
  * Verifies a user-provided access code against EXPECTED_HASH using constant-time comparison.
  */
 export async function verifyAccessCode(raw) {
+  if (Date.now() < lockoutUntilMs) {
+    return false;
+  }
   const normalized = normalizeAccessCode(raw);
   if (!normalized) {
     return false;
   }
   const digest = await sha256Hex(normalized);
-  return constantTimeEqual(digest, EXPECTED_HASH);
+  const valid = constantTimeEqual(digest, EXPECTED_HASH);
+  if (valid) {
+    failedAttempts = 0;
+    lockoutUntilMs = 0;
+  } else {
+    failedAttempts += 1;
+    if (failedAttempts >= 5) {
+      const backoffMs = Math.min(30000, 2000 * (2 ** (failedAttempts - 5)));
+      lockoutUntilMs = Date.now() + backoffMs;
+    }
+  }
+  return valid;
 }
 
 function getSessionStorage() {
