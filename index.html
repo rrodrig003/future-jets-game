@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090d1a" />
+  <title>AETHER VANGUARD — 1V1 Aerial Dogfight</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+</head>
+<body>
+  <div id="game-stage" class="stage">
+    <!-- Primary Full-Viewport Battle Canvas -->
+    <canvas id="game-canvas" aria-label="Aether Vanguard 1v1 Aerial Dogfight Arena"></canvas>
+
+    <!-- EMP Scramble Glitch FX Layer -->
+    <div id="emp-glitch" class="emp-glitch" aria-hidden="true">
+      <div class="emp-glitch-scanlines"></div>
+      <div class="emp-glitch-alert">
+        <span class="emp-glitch-tag">⚡ SYSTEMS SCRAMBLED // EMP INTERFERENCE ⚡</span>
+      </div>
+    </div>
+
+    <!-- Center Dramatic Callout Banner (Countdown / Streaks / Round / Sudden Death) -->
+    <div id="center-banner" class="center-banner" aria-live="polite" aria-atomic="true">
+      <div id="center-banner-kicker" class="center-banner-kicker"></div>
+      <div id="center-banner-title" class="center-banner-title"></div>
+      <div id="center-banner-sub" class="center-banner-sub"></div>
+    </div>
+
+    <!-- =========================================================
+         IN-MATCH COCKPIT HUD
+    ========================================================= -->
+    <div id="hud" class="hud hidden" aria-label="Combat HUD">
+      <!-- TOP TELEMETRY BAR -->
+      <header class="hud-top">
+        <!-- P1 INTERCEPTOR -->
+        <section id="hud-p1" class="pilot-card pilot-p1" aria-label="Player 1 Interceptor Telemetry">
+          <div class="pilot-head">
+            <div class="pilot-id">
+              <span class="pilot-badge p1-badge">P1</span>
+              <span id="p1-name" class="pilot-name">INTERCEPTOR</span>
+            </div>
+            <div class="round-pips" aria-label="Player 1 round wins">
+              <span id="p1-pip-0" class="round-pip"></span>
+              <span id="p1-pip-1" class="round-pip"></span>
+            </div>
+          </div>
+
+          <div class="vitals-stack">
+            <div class="vital-row">
+              <span class="vital-label">SHD</span>
+              <div class="bar-track bar-shield">
+                <div id="p1-shield-bar" class="bar-fill shield-fill-p1" style="width: 100%"></div>
+              </div>
+              <span id="p1-shield-val" class="vital-val">100</span>
+            </div>
+            <div class="vital-row">
+              <span class="vital-label">HUL</span>
+              <div class="bar-track bar-hull">
+                <div id="p1-hp-bar" class="bar-fill hull-fill-p1" style="width: 100%"></div>
+              </div>
+              <span id="p1-hp-val" class="vital-val">100</span>
+            </div>
+          </div>
+
+          <div class="pilot-status-row">
+            <span id="p1-streak-chip" class="status-chip hidden">0x STREAK</span>
+            <span id="p1-powerup-chip" class="status-chip chip-powerup hidden"></span>
+            <span id="p1-emp-chip" class="status-chip chip-emp hidden">EMP SCRAMBLED</span>
+          </div>
+        </section>
+
+        <!-- CENTER MATCH CLOCK & ROUND -->
+        <div class="hud-center-clock">
+          <div class="clock-frame">
+            <div id="hud-round" class="hud-round">ROUND 1 / 3</div>
+            <div id="hud-timer" class="hud-timer">1:30</div>
+            <div id="hud-mode-badge" class="hud-mode-badge">SKIRMISH</div>
+          </div>
+          <div id="hud-storm-alert" class="storm-alert hidden">
+            ⚡ SUDDEN DEATH // STRATOS STORM CLOSING
+          </div>
+        </div>
+
+        <!-- P2 STRIKER -->
+        <section id="hud-p2" class="pilot-card pilot-p2" aria-label="Player 2 Striker Telemetry">
+          <div class="pilot-head pilot-head-rev">
+            <div class="round-pips" aria-label="Player 2 round wins">
+              <span id="p2-pip-0" class="round-pip"></span>
+              <span id="p2-pip-1" class="round-pip"></span>
+            </div>
+            <div class="pilot-id">
+              <span id="p2-name" class="pilot-name">STRIKER</span>
+              <span id="p2-badge-label" class="pilot-badge p2-badge">P2</span>
+            </div>
+          </div>
+
+          <div class="vitals-stack">
+            <div class="vital-row">
+              <span id="p2-shield-val" class="vital-val">100</span>
+              <div class="bar-track bar-shield bar-rev">
+                <div id="p2-shield-bar" class="bar-fill shield-fill-p2" style="width: 100%"></div>
+              </div>
+              <span class="vital-label">SHD</span>
+            </div>
+            <div class="vital-row">
+              <span id="p2-hp-val" class="vital-val">100</span>
+              <div class="bar-track bar-hull bar-rev">
+                <div id="p2-hp-bar" class="bar-fill hull-fill-p2" style="width: 100%"></div>
+              </div>
+              <span class="vital-label">HUL</span>
+            </div>
+          </div>
+
+          <div class="pilot-status-row pilot-status-rev">
+            <span id="p2-emp-chip" class="status-chip chip-emp hidden">EMP SCRAMBLED</span>
+            <span id="p2-powerup-chip" class="status-chip chip-powerup hidden"></span>
+            <span id="p2-streak-chip" class="status-chip hidden">0x STREAK</span>
+          </div>
+        </section>
+      </header>
+
+      <!-- FLOATING TOP UTILITY BAR -->
+      <div class="hud-utilities">
+        <div id="hud-ping" class="util-pill ping-pill hidden" title="WebRTC Round-Trip Latency">
+          <span class="ping-dot"></span>
+          <span id="hud-ping-val">-- ms</span>
+        </div>
+        <button id="hud-mouse-aim-btn" type="button" class="util-btn" title="Toggle Mouse Aim Assist">
+          <span class="util-icon">◎</span>
+          <span id="hud-mouse-aim-label">MOUSE AIM: OFF</span>
+        </button>
+        <button id="hud-mute-btn" type="button" class="util-btn" aria-label="Toggle audio mute" title="Toggle Audio">
+          <span id="hud-mute-icon" class="util-icon">🔊</span>
+        </button>
+        <button id="hud-exit-btn" type="button" class="util-btn util-btn-danger" title="Return to Hangar">
+          <span>✕ HANGAR</span>
+        </button>
+      </div>
+
+      <!-- BOTTOM TACTICAL ABILITY DECK & STREAK GAUGE -->
+      <footer id="hud-bottom" class="hud-bottom">
+        <!-- Active Powerup Banner -->
+        <div id="hud-powerup-banner" class="powerup-banner hidden">
+          <span class="powerup-pulse"></span>
+          <span id="hud-powerup-label" class="powerup-label">PRISM OVERDRIVE</span>
+          <span id="hud-powerup-timer" class="powerup-timer">8.0s</span>
+        </div>
+
+        <!-- Central Hit Streak & Overdrive Tier Gauge -->
+        <div id="hud-streak-panel" class="streak-panel">
+          <div class="streak-meta">
+            <span class="streak-kicker">HIT STREAK</span>
+            <span id="hud-streak-count" class="streak-count">0</span>
+            <span id="hud-streak-tier" class="streak-tier">STANDARD CORE</span>
+          </div>
+          <div class="streak-track">
+            <div id="hud-streak-bar" class="streak-fill" style="width: 0%"></div>
+            <div class="streak-tick" style="left: 37.5%" title="Tier 1: 3 Hits"></div>
+            <div class="streak-tick" style="left: 62.5%" title="Tier 2: 5 Hits"></div>
+            <div class="streak-tick" style="left: 100%" title="Apex Overdrive: 8 Hits"></div>
+          </div>
+          <div id="hud-rail-wrap" class="rail-charge-wrap">
+            <span class="rail-label">RAIL CHARGE</span>
+            <div class="rail-track">
+              <div id="hud-rail-bar" class="rail-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5 Ability Cooldown Pills -->
+        <div class="ability-deck" aria-label="Weapon and ability cooldowns">
+          <!-- 1. LASER / RAIL -->
+          <div id="ability-laser" class="ability-pill ability-cyan ready" data-ability="laser">
+            <div class="ability-cd-sweep"></div>
+            <div class="ability-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M4 20L20 4M13 4h7v7M4 12l4 4" />
+              </svg>
+            </div>
+            <div class="ability-meta">
+              <span class="ability-name">LASER / RAIL</span>
+              <span class="ability-key">LMB / SPC</span>
+            </div>
+            <span class="ability-cd-text"></span>
+          </div>
+
+          <!-- 2. EMP BLAST -->
+          <div id="ability-emp" class="ability-pill ability-violet ready" data-ability="emp">
+            <div class="ability-cd-sweep"></div>
+            <div class="ability-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />
+              </svg>
+            </div>
+            <div class="ability-meta">
+              <span class="ability-name">EMP ARC</span>
+              <span class="ability-key">E / RMB</span>
+            </div>
+            <span class="ability-cd-text"></span>
+          </div>
+
+          <!-- 3. HEX SHIELD / PARRY -->
+          <div id="ability-shield" class="ability-pill ability-cyan ready" data-ability="shield">
+            <div class="ability-cd-sweep"></div>
+            <div class="ability-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                <path d="M12 2l8 4v6c0 5-3.4 8.8-8 10-4.6-1.2-8-5-8-10V6l8-4z" />
+                <polygon points="12,7 16,9.5 16,14.5 12,17 8,14.5 8,9.5" stroke-width="1.4" />
+              </svg>
+            </div>
+            <div class="ability-meta">
+              <span class="ability-name">HEX SHIELD</span>
+              <span class="ability-key">Q / SHF</span>
+            </div>
+            <span class="ability-cd-text"></span>
+          </div>
+
+          <!-- 4. SONIC WAVE -->
+          <div id="ability-sonic" class="ability-pill ability-amber ready" data-ability="sonic">
+            <div class="ability-cd-sweep"></div>
+            <div class="ability-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+                <path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7" />
+                <path d="M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13" />
+              </svg>
+            </div>
+            <div class="ability-meta">
+              <span class="ability-name">SONIC WAVE</span>
+              <span class="ability-key">F</span>
+            </div>
+            <span class="ability-cd-text"></span>
+          </div>
+
+          <!-- 5. AFTERBURNER DASH -->
+          <div id="ability-dash" class="ability-pill ability-crimson ready" data-ability="dash">
+            <div class="ability-cd-sweep"></div>
+            <div class="ability-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 6l6 6-6 6M3 8l3 4-3 4" />
+              </svg>
+            </div>
+            <div class="ability-meta">
+              <span class="ability-name">AFTERBURN</span>
+              <span class="ability-key">C / CTL</span>
+            </div>
+            <span class="ability-cd-text"></span>
+          </div>
+        </div>
+      </footer>
+
+      <!-- CORNER TACTICAL MINIMAP -->
+      <aside id="minimap-wrap" class="minimap-wrap" aria-label="Tactical Radar Minimap">
+        <div class="minimap-header">
+          <span class="minimap-dot"></span>
+          <span>TACTICAL RADAR</span>
+        </div>
+        <canvas id="minimap-canvas" width="180" height="112"></canvas>
+      </aside>
+    </div>
+
+    <!-- =========================================================
+         1. SECRET ACCESS GATE OVERLAY
+    ========================================================= -->
+    <section id="gate-screen" class="overlay-screen gate-screen" aria-label="Classified Flight Deck Access Gate">
+      <div class="blueprint-grid-bg" aria-hidden="true"></div>
+      <div class="gate-shell">
+        <!-- Concept Art Showcase Frame -->
+        <div class="gate-art-card panel-glass">
+          <div class="panel-corner tl"></div>
+          <div class="panel-corner tr"></div>
+          <div class="panel-corner bl"></div>
+          <div class="panel-corner br"></div>
+          <div class="art-header">
+            <span class="art-tag">VISUAL BRIEFING // STRATOS SECTOR 09</span>
+            <span class="art-status">LIVE TELEMETRY</span>
+          </div>
+          <div class="art-frame">
+            <img src="./assets/style-key.jpg" alt="Aether Vanguard 1v1 Aerial Dogfight Concept and Style Sheet" class="style-key-img" />
+            <div class="art-scanline"></div>
+          </div>
+          <div class="art-caption">
+            <span>P1 INTERCEPTOR · FORWARD-SWEPT STEALTH</span>
+            <span class="caption-sep">//</span>
+            <span>P2 STRIKER · SPLIT-DELTA PLASMA</span>
+          </div>
+        </div>
+
+        <!-- Orbital Lock Panel -->
+        <div id="gate-panel" class="gate-lock-panel panel-glass">
+          <div class="panel-corner tl"></div>
+          <div class="panel-corner tr"></div>
+          <div class="panel-corner bl"></div>
+          <div class="panel-corner br"></div>
+
+          <div class="gate-emblem" aria-hidden="true">
+            <div class="lock-ring ring-outer"></div>
+            <div class="lock-ring ring-inner"></div>
+            <svg class="lock-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="5" y="11" width="14" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              <circle cx="12" cy="16" r="1.4" fill="currentColor" />
+            </svg>
+          </div>
+
+          <div class="gate-kicker">CLASSIFIED FLIGHT DECK // AUTHORIZATION REQUIRED</div>
+          <h1 class="brand-title gate-title">AETHER VANGUARD</h1>
+          <p class="brand-subtitle">1V1 AERIAL DOGFIGHT · ORBITAL ARENA</p>
+
+          <form id="gate-form" class="gate-form" novalidate autocomplete="off">
+            <label for="gate-input" class="field-label">CLEARANCE PASSCODE</label>
+            <div class="gate-input-wrap">
+              <input
+                id="gate-input"
+                type="password"
+                class="tactical-input"
+                placeholder="ENTER ACCESS CODE"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+              <button id="gate-toggle-vis" type="button" class="vis-btn" aria-label="Show or hide passcode" title="Toggle Visibility">
+                👁
+              </button>
+            </div>
+            <div id="gate-error" class="gate-error" role="alert" aria-live="assertive"></div>
+            <button id="gate-submit-btn" type="submit" class="btn btn-primary btn-lg btn-full">
+              <span class="btn-glow"></span>
+              <span>UNLOCK FLIGHT DECK</span>
+            </button>
+          </form>
+
+          <div class="gate-footer">
+            <span>SHA-256 VERIFIED GATE</span>
+            <span>BEST-OF-3 · P2P WEBRTC</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         2. MAIN HANGAR / BATTLE LOBBY OVERLAY
+    ========================================================= -->
+    <section id="lobby-screen" class="overlay-screen lobby-screen hidden" aria-label="Aether Vanguard Hangar Lobby">
+      <div class="blueprint-grid-bg" aria-hidden="true"></div>
+      <div class="lobby-container">
+        <!-- Lobby Top Header -->
+        <header class="lobby-header">
+          <div class="lobby-brand">
+            <h1 class="brand-title lobby-title">AETHER VANGUARD</h1>
+            <p class="brand-subtitle">1V1 AERIAL DOGFIGHT // STRATOSPHERIC COMBAT HANGAR</p>
+          </div>
+          <div class="lobby-header-actions">
+            <label class="aim-toggle" for="toggle-mouse-aim" title="Aim ship nose toward mouse cursor in Online &amp; Solo modes">
+              <input id="toggle-mouse-aim" type="checkbox" />
+              <span class="aim-switch"></span>
+              <span class="aim-toggle-text">MOUSE AIM ASSIST</span>
+            </label>
+            <button id="lobby-mute-btn" type="button" class="util-btn" aria-label="Toggle audio mute">
+              <span id="lobby-mute-icon" class="util-icon">🔊</span>
+              <span id="lobby-mute-text">AUDIO ON</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Main Grid: Vessel Showcase + Mode Selector -->
+        <div class="lobby-main">
+          <!-- LEFT: VESSEL SHOWCASE & ABILITIES -->
+          <div class="vessel-column">
+            <div class="vessel-cards">
+              <!-- P1 INTERCEPTOR CARD -->
+              <article class="vessel-card vessel-p1 panel-glass">
+                <div class="panel-corner tl"></div>
+                <div class="panel-corner br"></div>
+                <div class="vessel-card-head">
+                  <span class="pilot-badge p1-badge">P1 // HOST</span>
+                  <span class="vessel-class">FORWARD-SWEPT STEALTH</span>
+                </div>
+                <div class="vessel-visual">
+                  <img src="./assets/jet-p1.png" alt="P1 Interceptor Jet" class="vessel-sprite" onerror="this.style.display='none'" />
+                  <div class="vessel-glow p1-glow"></div>
+                </div>
+                <h2 class="vessel-name p1-text">INTERCEPTOR</h2>
+                <div class="vessel-tags">
+                  <span class="vtag vtag-cyan">CYAN ION THRUSTERS</span>
+                  <span class="vtag vtag-cyan">HEX-SHIELD EMITTER</span>
+                </div>
+              </article>
+
+              <!-- P2 STRIKER CARD -->
+              <article class="vessel-card vessel-p2 panel-glass">
+                <div class="panel-corner tl"></div>
+                <div class="panel-corner br"></div>
+                <div class="vessel-card-head">
+                  <span class="pilot-badge p2-badge">P2 // GUEST · AI</span>
+                  <span class="vessel-class">SPLIT-DELTA PLASMA</span>
+                </div>
+                <div class="vessel-visual">
+                  <img src="./assets/jet-p2.png" alt="P2 Striker Jet" class="vessel-sprite" onerror="this.style.display='none'" />
+                  <div class="vessel-glow p2-glow"></div>
+                </div>
+                <h2 class="vessel-name p2-text">STRIKER</h2>
+                <div class="vessel-tags">
+                  <span class="vtag vtag-amber">PLASMA AFTERBURNERS</span>
+                  <span class="vtag vtag-violet">EMP DISCHARGER</span>
+                </div>
+              </article>
+            </div>
+
+            <!-- 4 Core Futuristic Systems Strip -->
+            <div class="systems-strip panel-glass">
+              <div class="system-item">
+                <span class="sys-badge sys-cyan">⚡ LASER / RAIL</span>
+                <p>Rapid bolts or hold 0.5s to unleash a piercing Rail-Beam.</p>
+              </div>
+              <div class="system-item">
+                <span class="sys-badge sys-violet">✦ EMP ARC</span>
+                <p>Scrambles enemy HUD &amp; chains lightning via Arena Pylons.</p>
+              </div>
+              <div class="system-item">
+                <span class="sys-badge sys-cyan">⬡ HEX SHIELD</span>
+                <p>Tap within 0.3s to Perfect Parry &amp; reflect beams at 1.65x!</p>
+              </div>
+              <div class="system-item">
+                <span class="sys-badge sys-amber">◎ SONIC WAVE</span>
+                <p>Blasts back rivals, clears bolts &amp; resonates Relay Pylons.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT: MODE SELECTOR -->
+          <div class="modes-column">
+            <!-- 1. ONLINE 1V1 — CREATE MATCH -->
+            <section class="mode-card panel-glass mode-online-host">
+              <div class="panel-corner tl"></div>
+              <div class="panel-corner tr"></div>
+              <div class="mode-card-head">
+                <div>
+                  <span class="mode-kicker kicker-cyan">WEBRTC P2P · HOST</span>
+                  <h3 class="mode-title">ONLINE 1V1 — CREATE MATCH</h3>
+                </div>
+                <button id="btn-create-room" type="button" class="btn btn-primary">
+                  CREATE ROOM
+                </button>
+              </div>
+
+              <!-- Waiting Room Drawer (expands when hosting) -->
+              <div id="host-room-panel" class="host-room-panel hidden">
+                <div class="code-box-row">
+                  <div class="code-display-wrap">
+                    <span class="code-label">INVITE CODE</span>
+                    <div id="room-code-display" class="room-code-display">------</div>
+                  </div>
+                  <div class="code-actions">
+                    <button id="btn-copy-code" type="button" class="btn btn-outline">COPY CODE</button>
+                    <button id="btn-copy-link" type="button" class="btn btn-outline btn-cyan-outline">COPY INVITE LINK</button>
+                  </div>
+                </div>
+                <div class="radar-wait-row">
+                  <div class="radar-spinner" aria-hidden="true">
+                    <span class="radar-sweep"></span>
+                  </div>
+                  <span id="host-status-text" class="radar-status">Initializing orbital relay...</span>
+                  <button id="btn-cancel-room" type="button" class="btn btn-ghost btn-sm">CANCEL</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 2. ONLINE 1V1 — JOIN BY CODE -->
+            <section class="mode-card panel-glass mode-online-join">
+              <div class="panel-corner tl"></div>
+              <div class="panel-corner tr"></div>
+              <div class="mode-card-head">
+                <div>
+                  <span class="mode-kicker kicker-amber">WEBRTC P2P · GUEST</span>
+                  <h3 class="mode-title">ONLINE 1V1 — JOIN BY CODE</h3>
+                </div>
+              </div>
+              <form id="join-room-form" class="join-form" autocomplete="off">
+                <input
+                  id="join-code-input"
+                  type="text"
+                  maxlength="6"
+                  class="tactical-input join-code-input"
+                  placeholder="6-CHAR CODE"
+                  aria-label="Enter 6-character room invite code"
+                  spellcheck="false"
+                />
+                <button id="btn-join-room" type="submit" class="btn btn-amber">
+                  CONNECT
+                </button>
+              </form>
+              <div id="join-status-text" class="join-status" aria-live="polite"></div>
+            </section>
+
+            <!-- 3 & 4. SOLO SKIRMISH + LOCAL 1V1 -->
+            <div class="quick-modes-grid">
+              <section class="mode-card panel-glass mode-quick">
+                <div class="panel-corner bl"></div>
+                <span class="mode-kicker kicker-violet">INSTANT BEST-OF-3</span>
+                <h3 class="mode-title">SOLO SKIRMISH</h3>
+                <p class="mode-desc">Dogfight a tactical AI Ace that parries, chains EMP pylons, and hunts powerups.</p>
+                <button id="btn-play-ai" type="button" class="btn btn-violet btn-full">
+                  LAUNCH VS AI ACE
+                </button>
+              </section>
+
+              <section class="mode-card panel-glass mode-quick">
+                <div class="panel-corner br"></div>
+                <span class="mode-kicker kicker-crimson">SAME KEYBOARD · 2P</span>
+                <h3 class="mode-title">LOCAL 1V1 DUEL</h3>
+                <p class="mode-desc">Zero-latency head-to-head couch aerial combat on one keyboard.</p>
+                <button id="btn-play-local" type="button" class="btn btn-crimson btn-full">
+                  LAUNCH LOCAL 1V1
+                </button>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- CONCISE VISUAL CONTROLS BAR -->
+        <footer class="controls-bar panel-glass" aria-label="Controls Legend">
+          <div class="controls-group">
+            <span class="ctrl-pilot p1-text">P1 / ONLINE</span>
+            <span class="ctrl-item"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Fly</span>
+            <span class="ctrl-item"><kbd>SPACE</kbd>/<kbd>LMB</kbd> Laser · Hold Rail</span>
+            <span class="ctrl-item"><kbd>E</kbd>/<kbd>RMB</kbd> EMP</span>
+            <span class="ctrl-item"><kbd>Q</kbd>/<kbd>SHIFT</kbd> Shield/Parry</span>
+            <span class="ctrl-item"><kbd>F</kbd> Sonic</span>
+            <span class="ctrl-item"><kbd>C</kbd>/<kbd>CTRL</kbd> Dash</span>
+          </div>
+          <div class="controls-divider"></div>
+          <div class="controls-group">
+            <span class="ctrl-pilot p2-text">LOCAL P2</span>
+            <span class="ctrl-item"><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> Fly</span>
+            <span class="ctrl-item"><kbd>ENTER</kbd>/<kbd>.</kbd> Laser/Rail</span>
+            <span class="ctrl-item"><kbd>/</kbd> EMP</span>
+            <span class="ctrl-item"><kbd>R-SHIFT</kbd> Shield</span>
+            <span class="ctrl-item"><kbd>'</kbd> Sonic</span>
+            <span class="ctrl-item"><kbd>;</kbd> Dash</span>
+          </div>
+        </footer>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         3. ROUND / MATCH VICTORY MODAL
+    ========================================================= -->
+    <div id="victory-modal" class="overlay-screen modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="victory-title">
+      <div class="victory-card panel-glass">
+        <div class="panel-corner tl"></div>
+        <div class="panel-corner tr"></div>
+        <div class="panel-corner bl"></div>
+        <div class="panel-corner br"></div>
+
+        <div id="victory-kicker" class="victory-kicker">MATCH COMPLETE // BEST OF 3</div>
+        <h2 id="victory-title" class="victory-title">INTERCEPTOR WINS</h2>
+        <div id="victory-score" class="victory-score">
+          <span class="score-p1">2</span>
+          <span class="score-sep">—</span>
+          <span class="score-p2">0</span>
+        </div>
+
+        <div class="stats-table" aria-label="Combat Statistics">
+          <div class="stats-head">
+            <span class="p1-text">P1 INTERCEPTOR</span>
+            <span>TELEMETRY</span>
+            <span class="p2-text">P2 STRIKER</span>
+          </div>
+          <div class="stats-row">
+            <span id="stat-p1-hits" class="stat-num">0</span>
+            <span class="stat-label">HITS LANDED</span>
+            <span id="stat-p2-hits" class="stat-num">0</span>
+          </div>
+          <div class="stats-row">
+            <span id="stat-p1-streak" class="stat-num">0</span>
+            <span class="stat-label">MAX HIT STREAK</span>
+            <span id="stat-p2-streak" class="stat-num">0</span>
+          </div>
+          <div class="stats-row">
+            <span id="stat-p1-parries" class="stat-num">0</span>
+            <span class="stat-label">PERFECT PARRIES</span>
+            <span id="stat-p2-parries" class="stat-num">0</span>
+          </div>
+          <div class="stats-row">
+            <span id="stat-p1-emp" class="stat-num">0</span>
+            <span class="stat-label">EMP CHAINS</span>
+            <span id="stat-p2-emp" class="stat-num">0</span>
+          </div>
+        </div>
+
+        <div id="rematch-status" class="rematch-status" aria-live="polite"></div>
+
+        <div class="victory-actions">
+          <button id="btn-rematch" type="button" class="btn btn-primary btn-lg">
+            REMATCH
+          </button>
+          <button id="btn-return-hangar" type="button" class="btn btn-outline btn-lg">
+            RETURN TO HANGAR
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subtle Toast Notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
