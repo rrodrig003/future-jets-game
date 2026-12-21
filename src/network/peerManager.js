@@ -1,6 +1,7 @@
-// Serverless 1v1 WebRTC P2P Multiplayer Manager for AETHER VANGUARD / STRATOS DUEL
-// Powered by PeerJS (loaded via CDN into window.Peer) with Google STUN servers.
-// Pure ES Module — zero build step, works natively on static HTTPS GitHub Pages.
+// Dual-Transport 1v1 Multiplayer Manager for AETHER VANGUARD
+// Primary: Direct WebRTC P2P via PeerJS (STUN + TURN ICE servers for lowest latency).
+// Automatic Fallback: Firewall/NAT-proof TLS WebSocket Cloud Relay (MqttWssRelay)
+// so two players on ANY router, cellular hotspot, VPN, or symmetric NAT always connect!
 
 import {
   MSG_TYPES,
@@ -8,6 +9,7 @@ import {
   normalizeRoomCode,
   roomCodeToPeerId,
 } from '../shared/protocol.js';
+import { MqttWssRelay } from './wssRelay.js';
 
 const PEER_CONFIG = {
   debug: 0,
@@ -16,19 +18,38 @@ const PEER_CONFIG = {
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun3.l.google.com:19302' },
+      { urls: 'stun:stun.relay.metered.ca:80' },
+      {
+        urls: [
+          'turn:standard.relay.metered.ca:80',
+          'turn:standard.relay.metered.ca:80?transport=tcp',
+          'turn:standard.relay.metered.ca:443',
+          'turns:standard.relay.metered.ca:443?transport=tcp',
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
     ],
+    iceCandidatePoolSize: 4,
   },
 };
 
 const MAX_CREATE_RETRIES = 5;
-const CREATE_TIMEOUT_MS = 12000;
-const JOIN_TIMEOUT_MS = 12000;
+const CREATE_TIMEOUT_MS = 10000;
+const WEBRTC_FAST_FALLBACK_MS = 4500; // Switch to Cloud Relay if WebRTC NAT traversal stalls >4.5s
+const RELAY_HANDSHAKE_TIMEOUT_MS = 10000;
+const RELAY_HELLO_INTERVAL_MS = 650;
 const PING_INTERVAL_MS = 2000;
-const CONNECTION_STALE_MS = 10000;
-const INPUT_MIN_INTERVAL_MS = 1000 / 60; // Up to 60Hz input stream
-const INPUT_HEARTBEAT_MS = 120; // Periodic keepalive even if input unchanged
-const DEFAULT_SNAPSHOT_HZ = 35; // 30-40Hz authoritative host snapshot broadcast
-const MAX_BUFFERED_AMOUNT = 65536; // Avoid WebRTC DataChannel bufferbloat
+const CONNECTION_STALE_MS = 12000;
+const INPUT_MIN_INTERVAL_MS = 1000 / 60; // Up to 60Hz on WebRTC
+const RELAY_INPUT_MIN_INTERVAL_MS = 1000 / 35; // Clean 35Hz cap on Cloud Relay
+const INPUT_HEARTBEAT_MS = 140;
+const DEFAULT_SNAPSHOT_HZ = 35;
+const RELAY_SNAPSHOT_HZ = 24;
+const MAX_BUFFERED_AMOUNT = 65536;
+
+const MSG_BYE = 'BYE';
 
 function nowMs() {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -79,9 +100,9 @@ function formatPeerError(err, fallback = 'Connection error occurred.') {
     case 'socket-error':
     case 'socket-closed':
     case 'server-error':
-      return 'Signaling server unreachable. Check your internet connection and retry.';
+      return 'Signaling server unreachable. Trying cloud relay...';
     case 'webrtc':
-      return 'WebRTC P2P connection failed (network firewall or NAT restriction).';
+      return 'Direct WebRTC blocked by NAT/firewall. Switching to cloud relay...';
     default:
       return err?.message || fallback;
   }
@@ -140,21 +161,6 @@ function hasRisingActionEdge(prev, next) {
 }
 
 export class PeerManager {
-  /**
-   * @param {Object} callbacks
-   * @param {Function} [callbacks.onStatus] - (message, state) => void
-   * @param {Function} [callbacks.onConnected] - ({ role, roomCode, peerId }) => void
-   * @param {Function} [callbacks.onDisconnected] - (reason) => void
-   * @param {Function} [callbacks.onInput] - (inputObj) => void
-   * @param {Function} [callbacks.onSnapshot] - (snapshotObj) => void
-   * @param {Function} [callbacks.onRematch] - ({ confirmed, bothReady, epoch }) => void
-   * @param {Function} [callbacks.onRematchRequested] - ({ localReady, remoteReady }) => void
-   * @param {Function} [callbacks.onStartMatch] - (payload) => void
-   * @param {Function} [callbacks.onPing] - (pingMs) => void
-   * @param {Function} [callbacks.onError] - (message, err) => void
-   * @param {Object} [options]
-   * @param {number} [options.snapshotHz=35] - Host snapshot broadcast rate (30-40Hz)
-   */
   constructor(callbacks = {}, options = {}) {
     this.callbacks = {
       onStatus: callbacks.onStatus || null,
@@ -170,10 +176,14 @@ export class PeerManager {
     };
 
     const hz = Number(options.snapshotHz) || DEFAULT_SNAPSHOT_HZ;
-    this.snapshotIntervalMs = 1000 / Math.max(15, Math.min(60, hz));
+    this.webrtcSnapshotIntervalMs = 1000 / Math.max(15, Math.min(60, hz));
+    this.relaySnapshotIntervalMs = 1000 / RELAY_SNAPSHOT_HZ;
+    this.snapshotIntervalMs = this.webrtcSnapshotIntervalMs;
 
     this.peer = null;
     this.conn = null;
+    this.relay = null;
+    this.transport = null; // 'webrtc' | 'relay' | null
     this.role = null; // 'host' | 'guest' | null
     this.roomCode = null;
     this.inviteUrl = null;
@@ -192,6 +202,7 @@ export class PeerManager {
     this._pingTimer = null;
     this._initialPingTimer = null;
     this._connectTimeout = null;
+    this._relayHelloTimer = null;
     this._inputFlushTimer = null;
     this._lastMessageAt = 0;
     this._lastInputSentAt = 0;
@@ -206,15 +217,7 @@ export class PeerManager {
       (typeof window !== 'undefined' && window.Peer) ||
       (typeof globalThis !== 'undefined' && globalThis.Peer) ||
       null;
-
-    if (typeof PeerCtor !== 'function') {
-      const msg =
-        'PeerJS multiplayer library failed to load. Check your internet connection or ad-blocker and reload the page.';
-      this._emitStatus(msg, 'error');
-      this._emitError(msg, new Error('PeerJS CDN unavailable'));
-      return null;
-    }
-    return PeerCtor;
+    return typeof PeerCtor === 'function' ? PeerCtor : null;
   }
 
   _emitStatus(message, state = this.state) {
@@ -243,16 +246,17 @@ export class PeerManager {
       clearTimeout(this._connectTimeout);
       this._connectTimeout = null;
     }
+    if (this._relayHelloTimer) {
+      clearInterval(this._relayHelloTimer);
+      this._relayHelloTimer = null;
+    }
     if (this._inputFlushTimer) {
       clearTimeout(this._inputFlushTimer);
       this._inputFlushTimer = null;
     }
   }
 
-  _teardownResources() {
-    this._sessionId += 1;
-    this._clearTimers();
-
+  _closeWebRtcOnly() {
     const conn = this.conn;
     this.conn = null;
     if (conn) {
@@ -260,10 +264,9 @@ export class PeerManager {
         conn.removeAllListeners?.();
         conn.close?.();
       } catch {
-        // Ignore teardown errors
+        // Ignore
       }
     }
-
     const peer = this.peer;
     this.peer = null;
     if (peer) {
@@ -271,11 +274,40 @@ export class PeerManager {
         peer.removeAllListeners?.();
         peer.destroy?.();
       } catch {
-        // Ignore teardown errors
+        // Ignore
       }
     }
+  }
+
+  _closeRelayOnly(sendBye = false) {
+    const relay = this.relay;
+    this.relay = null;
+    if (relay) {
+      if (sendBye && relay.open) {
+        try {
+          relay.send({ t: MSG_BYE });
+        } catch {
+          // Ignore
+        }
+      }
+      relay.close();
+    }
+  }
+
+  _teardownResources(sendBye = false) {
+    this._sessionId += 1;
+    this._clearTimers();
+
+    if (sendBye && this.connected) {
+      this._sendRaw({ t: MSG_BYE });
+    }
+
+    this._closeWebRtcOnly();
+    this._closeRelayOnly(false);
 
     this.connected = false;
+    this.transport = null;
+    this.snapshotIntervalMs = this.webrtcSnapshotIntervalMs;
     this.role = null;
     this.roomCode = null;
     this.inviteUrl = null;
@@ -292,63 +324,163 @@ export class PeerManager {
     this._lastSnapshotSentAt = 0;
   }
 
+  _isTransportOpen() {
+    if (this.transport === 'webrtc') {
+      return Boolean(this.conn && this.conn.open);
+    }
+    if (this.transport === 'relay') {
+      return Boolean(this.relay && this.relay.open);
+    }
+    return false;
+  }
+
   /**
-   * Host creates a new 1v1 room with a short 6-character invite code and direct invite URL.
-   * Automatically retries if the generated PeerJS ID is already taken.
-   * @returns {Promise<{ roomCode: string, inviteUrl: string }>}
+   * Host creates a new 1v1 room with a 6-char invite code.
+   * Listens on BOTH direct WebRTC P2P (PeerJS) AND Cloud WSS Relay simultaneously
+   * so guests can connect even through strict NAT / cellular / corporate firewalls!
    */
   async createRoom() {
     this._teardownResources();
-    const PeerCtor = this._getPeerConstructor();
-    if (!PeerCtor) {
-      throw new Error('PeerJS library not loaded.');
-    }
-
     const sessionId = this._sessionId;
     this.role = 'host';
     this._emitStatus('Creating room...', 'creating');
 
-    let lastError = null;
+    const code = generateRoomCode();
+    this.roomCode = code;
+    this.inviteUrl = buildInviteUrl(code);
+
+    const PeerCtor = this._getPeerConstructor();
+
+    // Start PeerJS WebRTC listener and Cloud WSS Relay listener in parallel
+    const peerPromise = PeerCtor
+      ? this._startHostPeer(PeerCtor, code, sessionId)
+      : Promise.resolve({ ok: false, code });
+
+    const relayPromise = this._startHostRelay(code, sessionId);
+
+    const [peerRes, relayRes] = await Promise.all([peerPromise, relayPromise]);
+
+    if (sessionId !== this._sessionId) {
+      throw new Error('Room creation cancelled.');
+    }
+
+    if (!peerRes.ok && !relayRes.ok) {
+      const msg = 'Could not reach matchmaking or cloud relay servers. Check your internet connection.';
+      this._teardownResources();
+      this._emitStatus(msg, 'error');
+      this._emitError(msg);
+      throw new Error(msg);
+    }
+
+    // If PeerJS retried with a different code, re-sync relay to that final code
+    if (peerRes.ok && peerRes.code && peerRes.code !== code) {
+      this.roomCode = peerRes.code;
+      this.inviteUrl = buildInviteUrl(peerRes.code);
+      this._closeRelayOnly(false);
+      await this._startHostRelay(peerRes.code, sessionId);
+    }
+
+    const modeTag = peerRes.ok && relayRes.ok
+      ? 'P2P + Cloud Relay ready'
+      : relayRes.ok
+        ? 'Cloud Relay ready'
+        : 'P2P ready';
+
+    this._emitStatus(`Room ${this.roomCode} (${modeTag}) — waiting for opponent...`, 'waiting');
+    return {
+      roomCode: this.roomCode,
+      inviteUrl: this.inviteUrl,
+    };
+  }
+
+  async _startHostPeer(PeerCtor, initialCode, sessionId) {
+    let code = initialCode;
     for (let attempt = 0; attempt < MAX_CREATE_RETRIES; attempt++) {
-      if (sessionId !== this._sessionId) {
-        throw new Error('Room creation cancelled.');
-      }
-
-      const code = generateRoomCode();
+      if (sessionId !== this._sessionId) return { ok: false, code };
       const peerId = roomCodeToPeerId(code);
-
       try {
         const peer = await this._openPeerWithId(PeerCtor, peerId, sessionId, CREATE_TIMEOUT_MS);
         if (sessionId !== this._sessionId) {
           peer.destroy?.();
-          throw new Error('Room creation cancelled.');
+          return { ok: false, code };
         }
-
         this.peer = peer;
-        this.roomCode = code;
-        this.inviteUrl = buildInviteUrl(code);
-
         this._bindHostPeerListeners(peer, sessionId);
-        this._emitStatus(`Room ${code} ready — waiting for opponent...`, 'waiting');
-
-        return {
-          roomCode: this.roomCode,
-          inviteUrl: this.inviteUrl,
-        };
+        return { ok: true, code };
       } catch (err) {
-        lastError = err;
         if (err?.type === 'unavailable-id' && attempt < MAX_CREATE_RETRIES - 1) {
+          code = generateRoomCode();
           continue;
         }
-        break;
+        return { ok: false, code };
       }
     }
+    return { ok: false, code };
+  }
 
-    const msg = formatPeerError(lastError, 'Could not create room. Please try again.');
-    this._teardownResources();
-    this._emitStatus(msg, 'error');
-    this._emitError(msg, lastError);
-    throw lastError || new Error(msg);
+  async _startHostRelay(code, sessionId) {
+    try {
+      const relay = new MqttWssRelay({
+        roomCode: code,
+        role: 'host',
+        onMessage: (packet) => {
+          if (sessionId !== this._sessionId) return;
+          this._handleHostRelayMessage(packet, sessionId);
+        },
+        onClose: (reason) => {
+          if (sessionId !== this._sessionId) return;
+          if (this.connected && this.transport === 'relay') {
+            this._handleDisconnect(reason || 'Cloud relay disconnected.');
+          }
+        },
+      });
+      await relay.connect();
+      if (sessionId !== this._sessionId) {
+        relay.close();
+        return { ok: false };
+      }
+      this.relay = relay;
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  _handleHostRelayMessage(packet, sessionId) {
+    if (!packet || typeof packet !== 'object') return;
+    const type = packet.t || packet.type;
+
+    // Guest initiated connection via Cloud Relay!
+    if (!this.connected && type === MSG_TYPES.HELLO) {
+      this.transport = 'relay';
+      this.snapshotIntervalMs = this.relaySnapshotIntervalMs;
+      this.connected = true;
+      this._lastMessageAt = nowMs();
+      this._disconnectNotified = false;
+
+      // Close unused WebRTC listener cleanly now that Relay won
+      this._closeWebRtcOnly();
+
+      // Reply WELCOME immediately (twice briefly to be resilient against startup race)
+      this._sendRaw({ t: MSG_TYPES.WELCOME, v: 2, roomCode: this.roomCode, transport: 'relay' });
+      this._startPingLoop(sessionId);
+      this._emitStatus('Connected via Cloud Relay!', 'connected');
+
+      if (typeof this.callbacks.onConnected === 'function') {
+        this.callbacks.onConnected({
+          role: 'host',
+          roomCode: this.roomCode,
+          peerId: 'cloud-relay',
+          transport: 'relay',
+        });
+      }
+      return;
+    }
+
+    if (this.connected && this.transport === 'relay') {
+      this._lastMessageAt = nowMs();
+      this._handleIncoming(packet);
+    }
   }
 
   _openPeerWithId(PeerCtor, peerId, sessionId, timeoutMs) {
@@ -416,7 +548,7 @@ export class PeerManager {
       }
 
       // Enforce 1v1: reject extra connections if already matched
-      if (this.conn && this.connected) {
+      if (this.connected) {
         try {
           conn.close?.();
         } catch {
@@ -425,12 +557,11 @@ export class PeerManager {
         return;
       }
 
-      this._attachConnection(conn, sessionId);
+      this._attachWebRtcConnection(conn, sessionId);
     });
 
     peer.on('disconnected', () => {
       if (sessionId !== this._sessionId) return;
-      // If still waiting for a guest to arrive, attempt to reconnect to signaling broker
       if (!this.connected && this.peer && !this.peer.destroyed) {
         try {
           this.peer.reconnect();
@@ -442,22 +573,20 @@ export class PeerManager {
 
     peer.on('error', (err) => {
       if (sessionId !== this._sessionId) return;
-      // Ignore signaling broker blips once the direct WebRTC DataChannel is already established
-      if (this.connected && err?.type !== 'webrtc') {
+      // Ignore signaling errors if already connected OR if Cloud Relay is alive as backup
+      if (this.connected || (this.relay && this.relay.open)) {
         return;
       }
       const msg = formatPeerError(err);
       this._emitError(msg, err);
-      if (!this.connected) {
-        this._emitStatus(msg, 'error');
-      }
+      this._emitStatus(msg, 'error');
     });
   }
 
   /**
-   * Guest joins an existing room using a 6-character room code.
-   * @param {string} rawCode
-   * @returns {Promise<{ roomCode: string, role: 'guest' }>}
+   * Guest joins an existing room using a 6-character code.
+   * Tries direct WebRTC P2P first (4.5s window), then automatically fails over to
+   * NAT/firewall-proof Cloud WSS Relay so connections succeed on every network!
    */
   async joinRoom(rawCode) {
     const code = normalizeRoomCode(rawCode);
@@ -469,103 +598,216 @@ export class PeerManager {
     }
 
     this._teardownResources();
-    const PeerCtor = this._getPeerConstructor();
-    if (!PeerCtor) {
-      throw new Error('PeerJS library not loaded.');
-    }
-
     const sessionId = this._sessionId;
     this.role = 'guest';
     this.roomCode = code;
     this.inviteUrl = buildInviteUrl(code);
-    this._emitStatus('Connecting...', 'connecting');
+    this._emitStatus(`Connecting to ${code} via WebRTC P2P...`, 'connecting');
 
-    return new Promise((resolve, reject) => {
+    const PeerCtor = this._getPeerConstructor();
+
+    // 1) Try fast direct WebRTC P2P first (up to 4.5s)
+    if (PeerCtor) {
+      const webrtcResult = await this._tryGuestWebRtc(PeerCtor, code, sessionId);
+      if (sessionId !== this._sessionId) {
+        throw new Error('Connection cancelled.');
+      }
+      if (webrtcResult.connected) {
+        return { roomCode: code, role: 'guest', transport: 'webrtc' };
+      }
+    }
+
+    // 2) Automatic NAT-proof Cloud WSS Relay fallback!
+    if (sessionId !== this._sessionId) {
+      throw new Error('Connection cancelled.');
+    }
+    this._closeWebRtcOnly();
+    this._emitStatus(`NAT/firewall detected — connecting to ${code} via Cloud Relay...`, 'connecting');
+
+    try {
+      await this._joinViaCloudRelay(code, sessionId);
+      return { roomCode: code, role: 'guest', transport: 'relay' };
+    } catch (err) {
+      if (sessionId !== this._sessionId) throw err;
+      const msg = err?.message || `Room ${code} not found or host left. Check the code and retry.`;
+      this._teardownResources();
+      this._emitStatus(msg, 'error');
+      this._emitError(msg, err);
+      throw err;
+    }
+  }
+
+  _tryGuestWebRtc(PeerCtor, code, sessionId) {
+    return new Promise((resolve) => {
       let settled = false;
+      const finish = (connected, reason = '') => {
+        if (settled) return;
+        settled = true;
+        if (this._connectTimeout) {
+          clearTimeout(this._connectTimeout);
+          this._connectTimeout = null;
+        }
+        resolve({ connected, reason });
+      };
+
       const peer = new PeerCtor(undefined, PEER_CONFIG);
       this.peer = peer;
 
-      const failJoin = (statusMsg, errorMsg, err) => {
-        if (settled || sessionId !== this._sessionId) return;
-        settled = true;
-        this._teardownResources();
-        this._emitStatus(statusMsg, 'error');
-        this._emitError(errorMsg || statusMsg, err);
-        reject(err || new Error(errorMsg || statusMsg));
-      };
-
       this._connectTimeout = setTimeout(() => {
-        failJoin(
-          'Connection timed out',
-          'Connection timed out after 12s. Room may be closed or blocked by a firewall.',
-          new Error('Connection timed out')
-        );
-      }, JOIN_TIMEOUT_MS);
+        finish(false, 'webrtc_timeout');
+      }, WEBRTC_FAST_FALLBACK_MS);
 
       peer.on('error', (err) => {
-        if (sessionId !== this._sessionId) return;
+        if (sessionId !== this._sessionId) {
+          finish(false, 'cancelled');
+          return;
+        }
         if (!settled) {
-          if (err?.type === 'peer-unavailable') {
-            failJoin('Room not found', 'Room not found. Double-check the 6-character code.', err);
-          } else {
-            const msg = formatPeerError(err, 'Failed to join room.');
-            failJoin(msg, msg, err);
-          }
-          return;
+          finish(false, err?.type || 'webrtc_error');
+        } else if (this.connected && this.transport === 'webrtc' && err?.type === 'webrtc') {
+          this._emitError(formatPeerError(err), err);
         }
-        // Once connected via WebRTC DataChannel, ignore signaling errors
-        if (this.connected && err?.type !== 'webrtc') {
-          return;
-        }
-        this._emitError(formatPeerError(err), err);
       });
 
       peer.on('open', () => {
         if (settled || sessionId !== this._sessionId) return;
-
         const targetPeerId = roomCodeToPeerId(code);
         const conn = peer.connect(targetPeerId, {
           reliable: true,
           serialization: 'json',
         });
 
-        this._attachConnection(conn, sessionId, {
-          onOpenSuccess: () => {
-            if (settled || sessionId !== this._sessionId) return;
-            settled = true;
-            if (this._connectTimeout) {
-              clearTimeout(this._connectTimeout);
-              this._connectTimeout = null;
-            }
-            resolve({ roomCode: code, role: 'guest' });
-          },
-          onOpenFailure: (err) => {
-            const msg = formatPeerError(err, 'Unable to connect to host.');
-            failJoin(msg, msg, err);
-          },
+        this._attachWebRtcConnection(conn, sessionId, {
+          onOpenSuccess: () => finish(true),
+          onOpenFailure: (err) => finish(false, err?.message || 'open_failed'),
         });
       });
     });
   }
 
-  _attachConnection(conn, sessionId, lifecycleHooks = {}) {
+  _joinViaCloudRelay(code, sessionId) {
+    return new Promise(async (resolve, reject) => {
+      let settled = false;
+
+      const fail = (msg) => {
+        if (settled) return;
+        settled = true;
+        if (this._connectTimeout) {
+          clearTimeout(this._connectTimeout);
+          this._connectTimeout = null;
+        }
+        if (this._relayHelloTimer) {
+          clearInterval(this._relayHelloTimer);
+          this._relayHelloTimer = null;
+        }
+        reject(new Error(msg));
+      };
+
+      const relay = new MqttWssRelay({
+        roomCode: code,
+        role: 'guest',
+        onMessage: (packet) => {
+          if (sessionId !== this._sessionId) return;
+          if (!packet || typeof packet !== 'object') return;
+          const type = packet.t || packet.type;
+
+          if (!settled && type === MSG_TYPES.WELCOME) {
+            settled = true;
+            if (this._connectTimeout) {
+              clearTimeout(this._connectTimeout);
+              this._connectTimeout = null;
+            }
+            if (this._relayHelloTimer) {
+              clearInterval(this._relayHelloTimer);
+              this._relayHelloTimer = null;
+            }
+
+            this.transport = 'relay';
+            this.snapshotIntervalMs = this.relaySnapshotIntervalMs;
+            this.connected = true;
+            this._lastMessageAt = nowMs();
+            this._disconnectNotified = false;
+            this._startPingLoop(sessionId);
+            this._emitStatus('Connected via Cloud Relay!', 'connected');
+
+            if (typeof this.callbacks.onConnected === 'function') {
+              this.callbacks.onConnected({
+                role: 'guest',
+                roomCode: this.roomCode,
+                peerId: 'cloud-relay',
+                transport: 'relay',
+              });
+            }
+            resolve();
+            return;
+          }
+
+          if (this.connected && this.transport === 'relay') {
+            this._lastMessageAt = nowMs();
+            this._handleIncoming(packet);
+          }
+        },
+        onClose: (reason) => {
+          if (sessionId !== this._sessionId) return;
+          if (!settled) {
+            fail(reason || 'Cloud relay connection dropped.');
+          } else if (this.connected && this.transport === 'relay') {
+            this._handleDisconnect(reason || 'Cloud relay disconnected.');
+          }
+        },
+      });
+
+      this.relay = relay;
+
+      try {
+        await relay.connect();
+      } catch {
+        fail('Could not reach Cloud Relay servers. Check your internet connection.');
+        return;
+      }
+
+      if (sessionId !== this._sessionId) {
+        relay.close();
+        fail('Connection cancelled.');
+        return;
+      }
+
+      // Send HELLO immediately and pulse every 650ms until Host replies WELCOME
+      const sendHello = () => {
+        if (settled || sessionId !== this._sessionId || !relay.open) return;
+        relay.send({ t: MSG_TYPES.HELLO, v: 2, roomCode: code });
+      };
+      sendHello();
+      this._relayHelloTimer = setInterval(sendHello, RELAY_HELLO_INTERVAL_MS);
+
+      this._connectTimeout = setTimeout(() => {
+        fail(`Room ${code} not found or host is no longer waiting. Ask host to confirm the code.`);
+      }, RELAY_HANDSHAKE_TIMEOUT_MS);
+    });
+  }
+
+  _attachWebRtcConnection(conn, sessionId, lifecycleHooks = {}) {
     this.conn = conn;
     this._disconnectNotified = false;
 
     const finalizeOpen = () => {
       if (sessionId !== this._sessionId || this.connected) return;
+      this.transport = 'webrtc';
+      this.snapshotIntervalMs = this.webrtcSnapshotIntervalMs;
       this.connected = true;
       this._lastMessageAt = nowMs();
 
-      // Handshake packet
+      // Close standby Cloud Relay cleanly now that direct WebRTC P2P succeeded!
+      this._closeRelayOnly(false);
+
       if (this.role === 'guest') {
-        this._sendRaw({ t: MSG_TYPES.HELLO, v: 1, roomCode: this.roomCode });
+        this._sendRaw({ t: MSG_TYPES.HELLO, v: 2, roomCode: this.roomCode, transport: 'webrtc' });
       } else if (this.role === 'host') {
-        this._sendRaw({ t: MSG_TYPES.WELCOME, v: 1, roomCode: this.roomCode });
+        this._sendRaw({ t: MSG_TYPES.WELCOME, v: 2, roomCode: this.roomCode, transport: 'webrtc' });
       }
 
       this._startPingLoop(sessionId);
-      this._emitStatus('Connected!', 'connected');
+      this._emitStatus('Connected via WebRTC P2P!', 'connected');
 
       lifecycleHooks.onOpenSuccess?.();
 
@@ -574,6 +816,7 @@ export class PeerManager {
           role: this.role,
           roomCode: this.roomCode,
           peerId: conn.peer,
+          transport: 'webrtc',
         });
       }
     };
@@ -585,7 +828,7 @@ export class PeerManager {
     }
 
     conn.on('data', (packet) => {
-      if (sessionId !== this._sessionId) return;
+      if (sessionId !== this._sessionId || this.transport !== 'webrtc') return;
       this._lastMessageAt = nowMs();
       this._handleIncoming(packet);
     });
@@ -596,7 +839,9 @@ export class PeerManager {
         lifecycleHooks.onOpenFailure(new Error('Host closed connection.'));
         return;
       }
-      this._handleDisconnect('Opponent disconnected.');
+      if (this.transport === 'webrtc') {
+        this._handleDisconnect('Opponent disconnected.');
+      }
     });
 
     conn.on('error', (err) => {
@@ -605,17 +850,22 @@ export class PeerManager {
         lifecycleHooks.onOpenFailure(err);
         return;
       }
-      this._emitError(formatPeerError(err, 'DataChannel error.'), err);
-      this._handleDisconnect('Connection lost.');
+      if (this.transport === 'webrtc') {
+        this._emitError(formatPeerError(err, 'DataChannel error.'), err);
+        this._handleDisconnect('Connection lost.');
+      }
     });
 
-    // Monitor underlying RTCPeerConnection ICE state for fast drop detection
     const pc = conn.peerConnection;
     if (pc && typeof pc.addEventListener === 'function') {
       pc.addEventListener('iceconnectionstatechange', () => {
-        if (sessionId !== this._sessionId || !this.connected) return;
+        if (sessionId !== this._sessionId) return;
         const iceState = pc.iceConnectionState;
-        if (iceState === 'failed' || iceState === 'closed') {
+        if (!this.connected && iceState === 'failed' && lifecycleHooks.onOpenFailure) {
+          lifecycleHooks.onOpenFailure(new Error('WebRTC ICE failed'));
+          return;
+        }
+        if (this.connected && this.transport === 'webrtc' && (iceState === 'failed' || iceState === 'closed')) {
           this._handleDisconnect('Peer connection lost.');
         }
       });
@@ -640,18 +890,31 @@ export class PeerManager {
   }
 
   _sendRaw(payload) {
-    if (!this.conn || !this.conn.open) return false;
-    try {
-      this.conn.send(payload);
-      return true;
-    } catch {
-      return false;
+    if (this.transport === 'webrtc') {
+      if (!this.conn || !this.conn.open) return false;
+      try {
+        this.conn.send(payload);
+        return true;
+      } catch {
+        return false;
+      }
     }
+    if (this.transport === 'relay') {
+      if (!this.relay || !this.relay.open) return false;
+      return this.relay.send(payload);
+    }
+    return false;
   }
 
   _getBufferedAmount() {
     try {
-      return this.conn?.dataChannel?.bufferedAmount || 0;
+      if (this.transport === 'webrtc') {
+        return this.conn?.dataChannel?.bufferedAmount || 0;
+      }
+      if (this.transport === 'relay') {
+        return this.relay?.getBufferedAmount() || 0;
+      }
+      return 0;
     } catch {
       return 0;
     }
@@ -662,9 +925,13 @@ export class PeerManager {
     const type = packet.t || packet.type;
 
     switch (type) {
+      case MSG_BYE: {
+        this._handleDisconnect('Opponent left the match.');
+        break;
+      }
       case MSG_TYPES.HELLO: {
         if (this.role === 'host') {
-          this._sendRaw({ t: MSG_TYPES.WELCOME, v: 1, roomCode: this.roomCode });
+          this._sendRaw({ t: MSG_TYPES.WELCOME, v: 2, roomCode: this.roomCode, transport: this.transport });
         }
         break;
       }
@@ -725,20 +992,15 @@ export class PeerManager {
       this._sendRaw({ t: MSG_TYPES.PING, ts: nowMs() });
     };
 
-    // Quick initial ping so HUD displays live latency right away
     this._initialPingTimer = setTimeout(sendPing, 250);
     this._pingTimer = setInterval(sendPing, PING_INTERVAL_MS);
   }
 
-  /**
-   * Guest streams latest compact input state to Host.
-   * Deduplicates unchanged frames (with 120ms heartbeat) and caps stream cleanly at 60Hz,
-   * while immediately flushing rising combat action edges (fire/emp/shield/sonic/dash).
-   */
   sendInput(inputObj) {
-    if (!this.connected || !this.conn?.open || !inputObj) return false;
+    if (!this.connected || !this._isTransportOpen() || !inputObj) return false;
 
     const now = nowMs();
+    const minInterval = this.transport === 'relay' ? RELAY_INPUT_MIN_INTERVAL_MS : INPUT_MIN_INTERVAL_MS;
     const compact = compactInputPayload(inputObj, ++this._inputSeq);
     const sameAsLast = isInputStateEqual(this._lastInputSent, compact);
     const elapsed = now - this._lastInputSentAt;
@@ -749,7 +1011,7 @@ export class PeerManager {
 
     const urgentEdge = hasRisingActionEdge(this._lastInputSent, compact);
 
-    if (urgentEdge || elapsed >= INPUT_MIN_INTERVAL_MS) {
+    if (urgentEdge || elapsed >= minInterval) {
       if (this._inputFlushTimer) {
         clearTimeout(this._inputFlushTimer);
         this._inputFlushTimer = null;
@@ -758,10 +1020,9 @@ export class PeerManager {
       return this._transmitInput(compact, now);
     }
 
-    // Defer until the 60Hz slot opens so rapid updates coalesce without dropping latest state
     this._pendingInput = compact;
     if (!this._inputFlushTimer) {
-      const delay = Math.max(1, Math.ceil(INPUT_MIN_INTERVAL_MS - elapsed));
+      const delay = Math.max(1, Math.ceil(minInterval - elapsed));
       const sessionId = this._sessionId;
       this._inputFlushTimer = setTimeout(() => {
         this._inputFlushTimer = null;
@@ -783,19 +1044,14 @@ export class PeerManager {
     return sent;
   }
 
-  /**
-   * Host broadcasts authoritative simulation snapshot to Guest (~30-40Hz).
-   * Pass force=true for immediate phase/round/victory state transitions.
-   */
   sendSnapshot(snapshotObj, force = false) {
-    if (!this.connected || !this.conn?.open || !snapshotObj) return false;
+    if (!this.connected || !this._isTransportOpen() || !snapshotObj) return false;
 
     const now = nowMs();
     if (!force && now - this._lastSnapshotSentAt < this.snapshotIntervalMs) {
       return false;
     }
 
-    // Backpressure protection: skip non-critical snapshot if WebRTC send buffer is backed up
     if (!force && this._getBufferedAmount() > MAX_BUFFERED_AMOUNT) {
       return false;
     }
@@ -807,21 +1063,13 @@ export class PeerManager {
     return sent;
   }
 
-  /**
-   * Optional host signal to start/sync match configuration.
-   */
   sendStartMatch(payload = {}) {
-    if (!this.connected || !this.conn?.open) return false;
+    if (!this.connected || !this._isTransportOpen()) return false;
     return this._sendRaw({ t: MSG_TYPES.START_MATCH, d: payload });
   }
 
-  /**
-   * Coordinates a synchronized Best-of-3 rematch between both peers.
-   * Safe against simultaneous clicks via epoch tracking: onRematch fires once on both peers
-   * as soon as both have requested a rematch.
-   */
   sendRematch() {
-    if (!this.connected || !this.conn?.open) {
+    if (!this.connected || !this._isTransportOpen()) {
       return { localReady: false, remoteReady: false, confirmed: false };
     }
 
@@ -829,7 +1077,6 @@ export class PeerManager {
     const epoch = this._rematchEpoch;
 
     if (this.remoteRematchReady) {
-      // Opponent was already waiting — confirm and start simultaneously on both peers
       this._sendRaw({ t: MSG_TYPES.REMATCH, d: { ready: true, confirmed: true, epoch } });
       this._completeRematch(epoch);
       return { localReady: true, remoteReady: true, confirmed: true, epoch };
@@ -842,8 +1089,6 @@ export class PeerManager {
 
   _handleIncomingRematch(data) {
     const incomingEpoch = typeof data.epoch === 'number' ? data.epoch : this._rematchEpoch;
-
-    // Ignore duplicate confirmation packets for an already-completed rematch epoch
     if (incomingEpoch < this._rematchEpoch) {
       return;
     }
@@ -856,7 +1101,6 @@ export class PeerManager {
     if (data.ready) {
       this.remoteRematchReady = true;
       if (this.localRematchReady) {
-        // Simultaneous click! Confirm and trigger once.
         this._sendRaw({
           t: MSG_TYPES.REMATCH,
           d: { ready: true, confirmed: true, epoch: this._rematchEpoch },
@@ -901,11 +1145,8 @@ export class PeerManager {
     };
   }
 
-  /**
-   * Cleanly closes all WebRTC connections, stops timers, and destroys the PeerJS instance.
-   */
   destroy() {
-    this._teardownResources();
+    this._teardownResources(true);
     this.state = 'idle';
   }
 }
